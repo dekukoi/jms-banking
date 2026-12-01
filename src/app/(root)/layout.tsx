@@ -1,6 +1,6 @@
 import MobileNav from "@/components/MobileNav";
 import Sidebar from "@/components/Sidebar";
-import { getLoggedInUser } from "@/lib/actions/user.actions";
+import { getSignedInProfile, publicProfile } from "@/lib/banking";
 import Image from "next/image";
 import { redirect } from "next/navigation";
 
@@ -9,9 +9,10 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const loggedIn = await getLoggedInUser();
+  const profile = await getSignedInProfile();
+  if (!profile) redirect("/sign-in");
 
-  if(!loggedIn) redirect("sign-in");
+  const loggedIn = publicProfile(profile);
 
   return (
     <main className="flex h-screen w-full font-inter">

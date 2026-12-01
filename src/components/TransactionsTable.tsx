@@ -1,23 +1,21 @@
 import {
   Table,
   TableBody,
-  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
 import { transactionCategoryStyles } from "@/constants";
-import { cn, formatAmount, formatDateTime, getTransactionStatus, removeSpecialCharacters } from "@/lib/utils";
+import { cn, formatAmount, formatDateTime, removeSpecialCharacters } from "@/lib/utils";
 
-// Second Component
 const CategoryBadge = ({ category } : CategoryBadgeProps) => {
   const {
   borderColor,
   backgroundColor,
   textColor,
   chipBackgroundColor
-  } = transactionCategoryStyles[category as keyof typeof transactionCategoryStyles] || transactionCategoryStyles;
+  } = transactionCategoryStyles[category as keyof typeof transactionCategoryStyles] ?? transactionCategoryStyles.default;
 
   return (
     <div className={cn('category-badge', borderColor, chipBackgroundColor)}>
@@ -54,11 +52,10 @@ const TransactionsTable = ({ transactions}: TransactionTableProps) => {
       </TableHeader>
       <TableBody>
         {transactions?.map((t: Transaction) => {
-          const status = getTransactionStatus(new Date(t.date));
+          const status = t.pending === undefined ? "Submitted" : t.pending ? "Pending" : "Posted";
           const amount = formatAmount(t.amount);
 
           const isDebit = t.type === 'debit';
-          const isCredit = t.type === 'credit';
 
           return (
             <TableRow key={t.id} className={
@@ -79,7 +76,7 @@ const TransactionsTable = ({ transactions}: TransactionTableProps) => {
                 'text-[#f04438]' 
                 : 'text-[#039855]'
               }`}>
-                {isDebit ? `-${amount}`: isCredit ? amount : amount}
+                {isDebit ? `-${amount}` : amount}
               </TableCell>
               
               <TableCell className="pl-2 pr-10">

@@ -1,4 +1,3 @@
-import { formatAmount } from '@/lib/utils'
 import React from 'react'
 import AnimatedCountUp from './AnimatedCountUp'
 import DoughnutChart from './DoughnutChart'
@@ -8,9 +7,11 @@ const TotalBalanceBox = (
 ) => {
   return (
     <section className='total-balance'>
-      <div className='total-balance-chart'>
-        <DoughnutChart accounts={accounts} />
-      </div>
+      {totalCurrentBalance !== null && (
+        <div className='total-balance-chart'>
+          <DoughnutChart accounts={accounts} />
+        </div>
+      )}
 
       <div className='flex flex-col gap-6'>
         <h2 className='header-2'>
@@ -22,8 +23,9 @@ const TotalBalanceBox = (
           </p>
 
           <div className='total-balance-amount flex-center gap-2'>
-            <AnimatedCountUp amount=
-            {totalCurrentBalance}/>
+            {totalCurrentBalance === null
+              ? <span>Unavailable</span>
+              : <AnimatedCountUp amount={totalCurrentBalance} />}
           </div>
         </div>
       </div>

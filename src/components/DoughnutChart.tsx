@@ -6,7 +6,7 @@ ChartJS.register(ArcElement, Tooltip, Legend);
 
 const DoughnutChart = ({ accounts }: DoughnutChartProps) => {
   const accountNames = accounts.map((a) => a.name);
-  const accountBalances = accounts.map((a) => a.currentBalance);
+  const accountBalances = accounts.map((a) => a.currentBalance ?? 0);
 
 
   const data = {

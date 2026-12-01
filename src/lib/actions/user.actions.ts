@@ -1,343 +1,246 @@
 "use server";
 
-import { ID, Query } from "node-appwrite";
-import { createAdminClient, createSessionClient } from "../appwrite";
+import { randomUUID } from "node:crypto";
+import { ID } from "node-appwrite";
 import { cookies } from "next/headers";
-import { encryptId, extractCustomerIdFromUrl, parseStringify } from "../utils";
-import {
-  CountryCode,
-  ProcessorTokenCreateRequest,
-  ProcessorTokenCreateRequestProcessorEnum,
-  Products,
-} from "plaid";
-import { plaidClient } from "../plaid";
 import { revalidatePath } from "next/cache";
-import { addFundingSource, createDwollaCustomer } from "./dwolla.actions";
+import { CountryCode, Products, ProcessorTokenCreateRequestProcessorEnum, DepositoryAccountSubtype } from "plaid";
+import { z } from "zod";
+import { createAdminClient, createSessionClient } from "../appwrite";
+import {
+  appwriteCode,
+  banksCollectionId,
+  databaseId,
+  findProfileByAuthId,
+  getSignedInProfile,
+  listOwnedBanks,
+  stableId,
+  usersCollectionId,
+  type Bank,
+} from "../banking";
+import { plaidClient } from "../plaid";
+import { extractCustomerIdFromUrl, signInSchema, signUpSchema } from "../utils";
+import { addFundingSource, createDwollaCustomer, findDwollaCustomer } from "./dwolla.actions";
 
-const {
-  APPWRITE_DATABASE_ID: DATABASE_ID,
-  APPWRITE_USER_COLLECTION_ID: USER_COLLECTION_ID,
-  APPWRITE_BANK_COLLECTION_ID: BANK_COLLECTION_ID,
-} = process.env;
+function saveSession(secret: string) {
+  cookies().set("appwrite-session", secret, {
+    path: "/",
+    httpOnly: true,
+    sameSite: "strict",
+    secure: process.env.NODE_ENV === "production",
+  });
+}
 
-export const getUserInfo = async ({ userId }: getUserInfoProps) => {
+async function discardSession(secret: string) {
   try {
-    const { database } = await createAdminClient();
-
-    const user = await database.listDocuments(
-      DATABASE_ID!,
-      USER_COLLECTION_ID!,
-      [Query.equal("userId", [userId])]
-    );
-
-    if (user.total !== 1) return null;
-
-    return parseStringify(user.documents[0]);
-  } catch (error) {
-    console.error("Error", error);
-    return null;
+    await createSessionClient(secret).account.deleteSession("current");
+  } catch {
+    console.error("Could not revoke Appwrite session");
   }
-};
+}
 
-export const signIn = async ({ email, password }: signInProps) => {
+export async function signIn(input: LoginUser) {
+  const parsed = signInSchema.safeParse(input);
+  if (!parsed.success) return { status: "invalid" } as const;
+  let secret: string | undefined;
+
   try {
-    const { account } = await createAdminClient();
+    const { account, database } = createAdminClient();
+    const session = await account.createEmailPasswordSession(parsed.data.email, parsed.data.password);
+    secret = session.secret;
+    const profile = await findProfileByAuthId(database, session.userId);
+    if (!profile) return { status: "incomplete" } as const;
 
-    const session = await account.createEmailPasswordSession(email, password);
-
-    cookies().set("appwrite-session", session.secret, {
-      path: "/",
-      httpOnly: true,
-      sameSite: "strict",
-      secure: true,
-    });
-
-    const user = await getUserInfo({ userId: session.userId });
-
-    return parseStringify(user);
+    saveSession(secret);
+    secret = undefined;
+    return { status: "success" } as const;
   } catch (error) {
-    console.error("Error signing in:", error);
+    if (appwriteCode(error, 401)) return { status: "invalid" } as const;
+    console.error("Sign-in failed");
+    return { status: "error" } as const;
+  } finally {
+    if (secret) await discardSession(secret);
   }
-};
+}
 
-export const signUp = async ({ password, ...userData }: SignUpParams) => {
-  const { email, firstName, lastName } = userData;
-  //#region Destructuring syntax
-  /*
-   const email = userData.email;
-   It looks inside the userData object, finds the properties exactly named email, firstName, and lastName, 
-   and creates 3 brand new const variables holding those exact values. 
-  */
-  //#endregion
-
-  let newUserAccount;
+export async function signUp(input: SignUpParams) {
+  const parsed = signUpSchema.safeParse(input);
+  if (!parsed.success) return { status: "invalid" } as const;
+  const { password, ...details } = parsed.data;
+  let secret: string | undefined;
 
   try {
-    const { account, database } = await createAdminClient();
+    const { account, database } = createAdminClient();
+    try {
+      await account.create(
+        ID.unique(),
+        details.email,
+        password,
+        `${details.firstName} ${details.lastName}`,
+      );
+    } catch (error) {
+      if (!appwriteCode(error, 409)) throw error;
+    }
 
-    //Appwrite Auth creates account with password
-    newUserAccount = await account.create(
-      ID.unique(),
-      email,
-      password, //hashed and stored in Appwrite auth only
-      `${firstName} ${lastName}`,
-    );
+    // Even after an Appwrite create conflict, only the owner of a valid session may resume signup.
+    const session = await account.createEmailPasswordSession(details.email, password);
+    secret = session.secret;
+    const identity = await createSessionClient(secret).account.get();
+    const profile = await findProfileByAuthId(database, identity.$id);
 
-    if (!newUserAccount) throw new Error("Error creating user");
+    if (!profile) {
+      const email = identity.email.toLowerCase();
+      const correlationId = stableId("customer", identity.$id);
+      let existing = await findDwollaCustomer(email, correlationId);
+      let dwollaCustomerUrl = existing?.url;
 
-    const dwollaCustomerUrl = await createDwollaCustomer({
-      ...userData,
-      type: "personal",
-    });
+      if (!dwollaCustomerUrl) {
+        try {
+          dwollaCustomerUrl = await createDwollaCustomer({ ...details, email }, correlationId);
+        } catch (error) {
+          existing = await findDwollaCustomer(email, correlationId);
+          if (!existing) throw error;
+          dwollaCustomerUrl = existing.url;
+        }
+      }
 
-    if (!dwollaCustomerUrl) throw new Error("Error creating Dwolla customer");
+      try {
+        await database.createDocument(databaseId, usersCollectionId, identity.$id, {
+          userId: identity.$id,
+          email,
+          firstName: existing?.firstName ?? details.firstName,
+          lastName: existing?.lastName ?? details.lastName,
+          dwollaCustomerId: extractCustomerIdFromUrl(dwollaCustomerUrl),
+          dwollaCustomerUrl,
+        }, []);
+      } catch (error) {
+        if (!appwriteCode(error, 409) || !(await findProfileByAuthId(database, identity.$id))) {
+          throw error;
+        }
+      }
+    }
 
-    const dwollaCustomerId = extractCustomerIdFromUrl(dwollaCustomerUrl);
+    saveSession(secret);
+    secret = undefined;
+    return { status: "success" } as const;
+  } catch (error) {
+    if (appwriteCode(error, 401)) return { status: "invalid" } as const;
+    console.error("Signup could not be completed");
+    return { status: "error" } as const;
+  } finally {
+    if (secret) await discardSession(secret);
+  }
+}
 
-    // Stores user data in Appwrite's database
-    const newUser = await database.createDocument(
-      DATABASE_ID!,
-      USER_COLLECTION_ID!,
-      ID.unique(),
-      {
-        ...userData,
-        userId: newUserAccount.$id,
-        dwollaCustomerId,
-        dwollaCustomerUrl,
+export async function signOut() {
+  const secret = cookies().get("appwrite-session")?.value;
+  cookies().delete("appwrite-session");
+  if (secret) await discardSession(secret);
+  return true;
+}
+
+export async function createLinkToken() {
+  try {
+    const profile = await getSignedInProfile();
+    if (!profile) return null;
+
+    const response = await plaidClient.linkTokenCreate({
+      user: { client_user_id: profile.userId },
+      client_name: "Horizon",
+      products: [Products.Auth, Products.Transactions],
+      language: "en",
+      country_codes: [CountryCode.Us],
+      account_filters: {
+        depository: { account_subtypes: [DepositoryAccountSubtype.Checking, DepositoryAccountSubtype.Savings] },
       },
-    );
-
-    //create cookie-based session
-    const session = await account.createEmailPasswordSession(email, password);
-
-    // Store session token in a cookie
-    cookies().set("appwrite-session", session.secret, {
-      path: "/",
-      httpOnly: true,
-      sameSite: "strict",
-      secure: true,
     });
 
-    return parseStringify(newUser);
-    /**
-     * Next.js doesn't allow us to return complex objects from server actions, such as the Appwrite user object.
-     * This is because the user object contains circular references, which cannot be serialized to JSON.
-     * So we used a utility function to remove circular references and return a plain JavaScript object that can be safely serialized and used on the client side.
-     */
-  } catch (error) {
-    console.error("Error signing up:", error);
-  }
-};
-
-export async function getLoggedInUser() {
-  try {
-    /**
-     * Appwrite intial code returns a user object with circular references, which cannot be serialized to JSON and sent to the client.
-     * And we can't send objects from server actions to the client, only JSON-serializable data.
-     */
-    const { account } = await createSessionClient();
-    const result = await account.get();
-
-    const user = await getUserInfo({ userId: result.$id });
-    return parseStringify(user);
-  } catch (error) {
+    return { linkToken: response.data.link_token };
+  } catch {
+    console.error("Could not create Plaid Link token");
     return null;
   }
 }
 
-export const signOut = async () => {
+const exchangeSchema = z.object({
+  publicToken: z.string().min(1).max(256),
+  accountIds: z.array(z.string().min(1).max(256)).min(1).max(100),
+});
+
+export async function exchangePublicToken(input: z.infer<typeof exchangeSchema>) {
+  const parsed = exchangeSchema.safeParse(input);
+  if (!parsed.success) return { status: "invalid" } as const;
+
   try {
-    const { account } = await createSessionClient();
+    const profile = await getSignedInProfile();
+    if (!profile) return { status: "invalid" } as const;
 
-    cookies().delete("appwrite-session");
-
-    await account.deleteSession("current");
-  } catch (error) {
-    console.error("Error signing out:", error);
-    return null;
-  }
-};
-
-export const createLinkToken = async (user: User) => {
-  try {
-    const tokenParams = {
-      user: {
-        client_user_id: user.$id,
-      },
-      client_name: `${user.firstName} ${user.lastName}`,
-      products: ["auth"] as Products[],
-      language: "en",
-      country_codes: ["US"] as CountryCode[],
-    };
-
-    const response = await plaidClient.linkTokenCreate(tokenParams);
-
-    return parseStringify({ linkToken: response.data.link_token });
-  } catch (error) {
-    console.error(error);
-  }
-};
-
-// Create Bank Account document for Appwrite
-export const createBankAccount = async ({
-  userId,
-  bankId,
-  accountId,
-  accessToken,
-  fundingSourceUrl,
-  shareableId,
-}: createBankAccountProps) => {
-  try {
-    const { database } = await createAdminClient();
-
-    // For this to work, we have to move the user's session in Appwrite to being Appwrite user within Appwrite's database
-
-    const bankAccount = await database.createDocument(
-      DATABASE_ID!,
-      BANK_COLLECTION_ID!,
-      // Also we have to make a schema of how a bank account will look like within Appwrite's database
-      ID.unique(),
-      {
-        userId,
-        bankId,
-        accountId,
-        accessToken,
-        fundingSourceUrl,
-        shareableId,
-      }, // data
-      // [ID.custom(userId)], // read permissions (only the user can read their bank account) - optional
+    const { publicToken, accountIds } = parsed.data;
+    const { database } = createAdminClient();
+    const existing = await listOwnedBanks(database, profile);
+    const { data: { access_token: accessToken, item_id: bankId } } =
+      await plaidClient.itemPublicTokenExchange({ public_token: publicToken });
+    const { data } = await plaidClient.accountsGet({ access_token: accessToken });
+    const selected = new Set(accountIds);
+    const accounts = data.accounts.filter(
+      (account) => selected.has(account.account_id) && account.type === "depository" &&
+        (account.subtype === "checking" || account.subtype === "savings"),
     );
+    if (accounts.length !== selected.size) return { status: "invalid" } as const;
 
-    return parseStringify(bankAccount);
-  } catch (error) {
-    console.error("createBankAccount error:", error);
+    let linked = 0;
+    for (const account of accounts) {
+      try {
+        const accountId = account.account_id;
+        if (!existing.some((bank) => bank.bankId === bankId && bank.accountId === accountId)) {
+          const processor = await plaidClient.processorTokenCreate({
+            access_token: accessToken,
+            account_id: accountId,
+            processor: ProcessorTokenCreateRequestProcessorEnum.Dwolla,
+          });
+          const fundingSourceUrl = await addFundingSource(
+            profile.dwollaCustomerId, processor.data.processor_token, account.name,
+          );
+          const current = existing.find((bank) => bank.fundingSourceUrl === fundingSourceUrl);
+          if (current) {
+            // Sandbox institutions can report the same account and routing numbers.
+            // Preserve the saved account and only acknowledge duplicates at the same institution.
+            const previous = await plaidClient.itemGet({ access_token: current.accessToken });
+            if (current.bankId === bankId || !data.item.institution_id ||
+              previous.data.item.institution_id !== data.item.institution_id) {
+              continue;
+            }
+          } else {
+            const documentId = stableId("bank", profile.$id, fundingSourceUrl);
+            try {
+              const bank = await database.createDocument<Bank>(databaseId, banksCollectionId, documentId, {
+                userId: profile.$id,
+                bankId,
+                accountId,
+                accessToken,
+                fundingSourceUrl,
+                shareableId: randomUUID(),
+              }, []);
+              existing.push(bank);
+            } catch (error) {
+              if (!appwriteCode(error, 409)) throw error;
+            }
+          }
+        }
+        linked += 1;
+      } catch {
+        console.error("Could not save a selected bank account");
+      }
+    }
+
+    if (linked) revalidatePath("/", "layout");
+
+    return {
+      status: linked === accounts.length ? "success" : "incomplete",
+      linked,
+    } as const;
+  } catch {
+    console.error("Could not complete bank linking");
+    return { status: "error" } as const;
   }
-};
-
-// EXCHANGE PLAID PUBLIC TOKEN
-// This function exchanges a public token for an access token and item ID
-export const exchangePublicToken = async ({
-  publicToken,
-  user,
-}: exchangePublicTokenProps) => {
-  try {
-    // Exchange public token for access token and item ID
-    const response = await plaidClient.itemPublicTokenExchange({
-      public_token: publicToken,
-    });
-
-    // Extract access token and item ID from the response
-    const accessToken = response.data.access_token;
-    const itemId = response.data.item_id;
-
-    // Get account information from Plaid using the access token
-    const accountsResponse = await plaidClient.accountsGet({
-      access_token: accessToken,
-    });
-
-    const accountData = accountsResponse.data.accounts[0];
-
-    // Create a processor token for Dwolla using the access token and account ID
-    const request: ProcessorTokenCreateRequest = {
-      access_token: accessToken,
-      account_id: accountData.account_id,
-      processor: "dwolla" as ProcessorTokenCreateRequestProcessorEnum,
-    };
-
-    // Once we have the request token, we can generate a processor token
-    const processorTokenResponse =
-      await plaidClient.processorTokenCreate(request);
-    const processorToken = processorTokenResponse.data.processor_token;
-
-    // Create a funding source URL for the account using the Dwolla customer ID, processor token, and bank name
-    const fundingSourceUrl = await addFundingSource({
-      dwollaCustomerId: user.dwollaCustomerId,
-      processorToken,
-      bankName: accountData.name,
-    });
-
-    // If the funding source URL is not created, throw an error
-    if (!fundingSourceUrl) throw Error;
-
-    // If funding source exists, Create a bank account using the user ID, item ID, account ID, access token, funding source URL, and shareable ID
-    await createBankAccount({
-      userId: user.$id,
-      bankId: itemId,
-      accountId: accountData.account_id,
-      accessToken,
-      fundingSourceUrl,
-      shareableId: encryptId(accountData.account_id),
-    });
-
-    // Revalidate the path to reflect the changes
-    revalidatePath("/");
-
-    // Return a success message
-    return parseStringify({
-      publicTokenExchange: "complete",
-    });
-  } catch (error) {
-    // Log any errors that occur during the process
-    console.error("An error occurred while creating exchanging token:", error);
-  }
-};
-
-// get user bank accounts
-export const getBanks = async ({ userId }: getBanksProps) => {
-  try {
-    const { database } = await createAdminClient();
-
-    const banks = await database.listDocuments(
-      DATABASE_ID!,
-      BANK_COLLECTION_ID!,
-      [Query.equal("userId", [userId])]
-    );
-
-    return parseStringify(banks.documents);
-  } catch (error) {
-    console.error("Error", error);
-    return null;
-  }
-};
-
-// get specific bank from bank collection by document id
-export const getBank = async ({ documentId }: getBankProps) => {
-  try {
-    const { database } = await createAdminClient();
-
-    const bank = await database.listDocuments(
-      DATABASE_ID!,
-      BANK_COLLECTION_ID!,
-      [Query.equal("$id", [documentId])]
-    );
-
-    if (bank.total !== 1) return null;
-
-    return parseStringify(bank.documents[0]);
-  } catch (error) {
-    console.error("Error", error);
-    return null;
-  }
-};
-
-// get specific bank from bank collection by account id
-export const getBankByAccountId = async ({
-  accountId,
-}: getBankByAccountIdProps) => {
-  try {
-    const { database } = await createAdminClient();
-
-    const bank = await database.listDocuments(
-      DATABASE_ID!,
-      BANK_COLLECTION_ID!,
-      [Query.equal("accountId", [accountId])]
-    );
-
-    if (bank.total !== 1) return null;
-
-    return parseStringify(bank.documents[0]);
-  } catch (error) {
-    console.error("Error", error);
-    return null;
-  }
-};
+}

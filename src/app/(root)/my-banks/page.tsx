@@ -1,11 +1,11 @@
 import BankCard from "@/components/BankCard";
 import HeaderBox from "@/components/HeaderBox";
 import { getAccounts } from "@/lib/actions/bank.actions";
-import { getLoggedInUser } from "@/lib/actions/user.actions";
+import { getSignedInProfile } from "@/lib/banking";
  
 const MyBanks = async () => {
-  const loggedIn = await getLoggedInUser();
-  const accounts = await getAccounts({ userId: loggedIn.$id });
+  const [profile, accounts] = await Promise.all([getSignedInProfile(), getAccounts()]);
+  if (!profile) return null;
   return (
     <section className="flex">
       <div className="my-banks">
@@ -19,9 +19,9 @@ const MyBanks = async () => {
           <div className="flex flex-wrap gap-6">
             {accounts && accounts.data.map((a: Account) => (
               <BankCard 
-                key={accounts.id}
+                key={a.appwriteItemId}
                 account={a}
-                userName={loggedIn?.firstName}
+                userName={`${profile.firstName} ${profile.lastName}`}
               />
             ))}
           </div>

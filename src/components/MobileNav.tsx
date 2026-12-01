@@ -98,7 +98,7 @@ const MobileNav = ({ user }: MobileNavProps) => {
                     </SheetClose>
                   );
                 })}
-                <PlaidLink user={user} />
+                <PlaidLink />
               </nav>
             </SheetClose>
             <Footer user={user} type="mobile" />

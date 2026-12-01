@@ -13,36 +13,11 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { authFormSchema } from "@/lib/utils";
-
-const formSchema = authFormSchema('sign-up'); 
-//#region Why we need to pass 'sign-up'
-/*
-CustomInput is a highly reusable component used in both the Sign In and Sign Up forms. 
-To give you nice autocomplete and catch typos (like accidentally typing name="emial"), 
-TypeScript needs to know every valid field name that exists in entire application's authentication flow.
-TLDR: 
-- CustomInput is dumb UI worker who must be prepared for "everything"
-- AuthForm handles the switching logic between sign-in and sign-up
-*/
-//#endregion
+import { signInFormSchema } from "@/lib/utils";
 
 interface CustomInput {
-  control: Control<z.infer<typeof formSchema>>;
-  name: keyof z.infer<typeof formSchema>;
-  //#region Extract keys from authFormSchema
-  /*
-  authFormSchema — your zod schema object
-  +
-  typeof authFormSchema — get the TypeScript type of that schema variable
-  +
-  z.infer<...> — extract what the schema produces, which is { email: string, password: string }
-  +
-  keyof ... — get just the keys of that object, which is "email" | "password"
-
-  = "name must be one of the field names defined in my schema"
-  */
-  //#endregion
+  control: Control<z.infer<typeof signInFormSchema>>;
+  name: keyof z.infer<typeof signInFormSchema>;
   label: string;
   placeholder: string;
 }
@@ -61,14 +36,9 @@ const CustomInput = ({ control, name, label, placeholder }: CustomInput) => {
                 <Input
                   placeholder={placeholder}
                   className="input-class"
-                  type={name}
-                  //#region "Lazy" effective trick for password type 
-                  /*
-                  Whenever a browser encounters an <input> with a type it doesn't recognize (like "username"), 
-                  it automatically falls back to the default, which is type="text",
-                  So no worries HAHAHA
-                  */
-                  //#endregion
+                  type={name === "password" || name === "ssn" ? "password" : name === "email" ? "email" : "text"}
+                  inputMode={name === "ssn" ? "numeric" : undefined}
+                  autoComplete={name === "ssn" ? "off" : undefined}
                   {...field}
                 />
               </FormControl>

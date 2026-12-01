@@ -59,7 +59,7 @@ const Sidebar = ({ user }: SiderbarProps) => {
             </Link>
           );
         })}
-        <PlaidLink user={user} />
+        <PlaidLink />
       </nav>
       <Footer user={user} />
     </section>

@@ -1,6 +1,4 @@
 import Link from "next/link";
-import React from "react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BankTabItem } from "./BankTabItem";
 import BankInfo from "./BankInfo";
 import TransactionsTable from "./TransactionsTable";
@@ -8,77 +6,44 @@ import { Pagination } from "./Pagination";
 
 const RecentTransactions = ({
   accounts,
-  transactions = [],
+  transactions,
   appwriteItemId,
   page,
 }: RecentTransactionsProps) => {
   const rowsPerPage = 5;
   const totalPages = Math.ceil(transactions.length / rowsPerPage);
-
-  const indexOfLastTransaction = page * rowsPerPage;
-  const indexOfFirstTransaction = indexOfLastTransaction - rowsPerPage;
-
-  const currentTransactions = transactions.slice(
-    indexOfFirstTransaction,
-    indexOfLastTransaction
-  );
+  const currentPage = Math.min(page, totalPages || 1);
+  const currentTransactions = transactions.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage);
+  const account = accounts.find((item) => item.appwriteItemId === appwriteItemId);
 
   return (
     <section className="recent-transactions">
-      <header
-        className="flex items-center
-      justify-between"
-      >
+      <header className="flex items-center justify-between">
         <h2 className="recent-transactions-label">Recent Transactions</h2>
-        <Link
-          href={`/transaction-history/$id=${appwriteItemId}`}
-          className="view-all-btn"
-        >
-          View All
-        </Link>
+        {account && (
+          <Link
+            href={{ pathname: "/transaction-history", query: { id: account.appwriteItemId } }}
+            className="view-all-btn"
+          >
+            View All
+          </Link>
+        )}
       </header>
 
-      <Tabs defaultValue={appwriteItemId} className="w-full">
-        <TabsList className="recent-transactions-tablist">
-          {/* As many TabTrigger as many bank accounts */}
-          {accounts.map((account: Account) => (
-            <TabsTrigger key={account.id} value={account.appwriteItemId}>
-              <BankTabItem
-                key={account.id}
-                account={account}
-                appwriteItemId={appwriteItemId}
-              />
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        
-        {accounts.map((account: Account) => (
-          <TabsContent
-            key={account.id}
-            value={account.appwriteItemId}
-            className="space-y-4"
-          >
-            <BankInfo 
-              account={account}
-              appwriteItemId={appwriteItemId}
-              type="full"
-            />
-            
-            <TransactionsTable
-              transactions={currentTransactions}
-            />
-            {totalPages > 1 && (
-              <div className="my-4 w-full">
-                <Pagination 
-                  totalPages={totalPages}
-                  page={page}
-                />
-              </div>
-            )}
-          </TabsContent>
-        ))}
-
-      </Tabs>
+      {account ? (
+        <div className="space-y-4">
+          <nav aria-label="Bank accounts" className="recent-transactions-tablist">
+            {accounts.map((item) => (
+              <BankTabItem key={item.appwriteItemId} account={item} appwriteItemId={appwriteItemId} pathname="/" />
+            ))}
+          </nav>
+          <BankInfo account={account} appwriteItemId={appwriteItemId} type="full" />
+          {currentTransactions.length > 0
+            ? <TransactionsTable transactions={currentTransactions} />
+            : <p>No transactions yet.</p>}
+          {totalPages > 1 && <Pagination totalPages={totalPages} page={currentPage} />}
+        </div>
+      ) : <p>Connect a bank account to see recent transactions.</p>}
     </section>
   );
 };
