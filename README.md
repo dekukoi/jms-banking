@@ -29,8 +29,18 @@ To learn more about Next.js, take a look at the following resources:
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js/) - your feedback and contributions are welcome!
 
-## Deploy on Vercel
+## Deploy on Render
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The [Render Blueprint](render.yaml) creates one free Node.js Web Service for the Next.js UI and server actions. The app connects to your existing Appwrite project and uses Plaid and Dwolla in sandbox mode.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/deployment) for more details.
+1. Push `render.yaml` to GitHub. In the Render dashboard, choose **New > Blueprint**, select this repository and branch, and deploy the Blueprint.
+2. Open the service’s **Environment** tab and add the variables below. Choose **Save, rebuild, and deploy** so the build picks up the environment settings.
+3. Open `/sign-in` on your Render URL and test sign-up, sign-in, and bank linking with sandbox data.
+
+| Provider | Environment variables |
+| --- | --- |
+| Appwrite | `NEXT_PUBLIC_APPWRITE_ENDPOINT`, `NEXT_PUBLIC_APPWRITE_PROJECT_ID`, `NEXT_APPWRITE_KEY`, `APPWRITE_DATABASE_ID`, `APPWRITE_USER_COLLECTION_ID`, `APPWRITE_BANK_COLLECTION_ID`, `APPWRITE_TRANSACTION_COLLECTION_ID` |
+| Plaid Sandbox | `PLAID_CLIENT_ID`, `PLAID_SECRET` |
+| Dwolla Sandbox | `DWOLLA_KEY`, `DWOLLA_SECRET` |
+
+The Blueprint sets `DWOLLA_ENV=sandbox`. If you have access to the Sentry project configured in `next.config.mjs`, you can also add `SENTRY_AUTH_TOKEN` for source map uploads. See [`.env.example`](.env.example) for the full example environment file.

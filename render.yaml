@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: jms-banking
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start -- --hostname 0.0.0.0
+    healthCheckPath: /sign-in
+    envVars:
+      - key: NODE_VERSION
+        value: ">=24.0.0 <25.0.0"
+      - key: DWOLLA_ENV
+        value: sandbox
